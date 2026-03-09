@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="theme-color" content="#080810">
+<title>수업알리미</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<style>
+@import url('https://cdn.jsdelivr.net/gh/orioncactus/pretendard/dist/web/static/pretendard.css');
+*{box-sizing:border-box;margin:0;padding:0}
+html,body{height:100%;overflow-x:hidden}
+body{
+  background:#080810;
+  font-family:'Pretendard',-apple-system,BlinkMacSystemFont,'Noto Sans KR',sans-serif;
+  color:#d8d8e8;
+  -webkit-tap-highlight-color:transparent;
+}
+@keyframes fadeUp{from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
+@keyframes pulse{0%,100%{opacity:.4}50%{opacity:1}}
+::-webkit-scrollbar{width:3px}
+::-webkit-scrollbar-thumb{background:rgba(255,255,255,.08);border-radius:3px}
+input,select,button{font-family:inherit;-webkit-appearance:none}
+input:focus,select:focus{border-color:rgba(100,160,255,.4)!important;outline:none}
+select option{background:#1a1a2e;color:#d8d8e8}
+
+.toast{
+  position:fixed;top:1.2rem;left:50%;transform:translateX(-50%);
+  background:rgba(20,20,40,.95);backdrop-filter:blur(16px);
+  border:1px solid rgba(255,255,255,.08);padding:.65rem 1.4rem;
+  border-radius:.8rem;font-size:.82rem;z-index:1000;
+  animation:fadeUp .25s ease;box-shadow:0 8px 32px rgba(0,0,0,.4);
+  pointer-events:none;
+}
+.fade-in{animation:fadeUp .3s ease}
+.inp{
+  width:100%;padding:.7rem .9rem;
+  background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.08);
+  border-radius:.65rem;color:#e0e0ec;font-size:.9rem;outline:none;
+}
+.lbl{font-size:.7rem;color:rgba(255,255,255,.35);font-weight:700;display:block;margin-bottom:.35rem;letter-spacing:.04em}
+.btn-primary{
+  padding:.8rem;background:linear-gradient(135deg,#3B7DD8,#5B3BD8);
+  border:none;border-radius:.8rem;color:#fff;font-size:.88rem;font-weight:800;
+  cursor:pointer;box-shadow:0 4px 20px rgba(59,125,216,.25);
+}
+.btn-ghost{
+  padding:.8rem;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.06);
+  border-radius:.8rem;color:rgba(255,255,255,.5);font-size:.88rem;font-weight:600;cursor:pointer;
+}
+.btn-danger{
+  width:100%;margin-top:.6rem;padding:.7rem;
+  background:rgba(220,60,60,.08);border:1px solid rgba(220,60,60,.15);
+  border-radius:.8rem;color:#DC3C3C;font-size:.82rem;font-weight:700;cursor:pointer;
+}
+</style>
+</head>
+<body>
+<div id="app"></div>
+
+<script>
+/* ═══════════════════════════════════════════
+   수업알리미 — Vanilla JS (GitHub Pages용)
+   ═══════════════════════════════════════════ */
+
+const DAYS = ["월","화","수","목","금"];
+const DAYS_EN = {Mon:"월",Tue:"화",Wed:"수",Thu:"목",Fri:"금"};
+const HOURS = Array.from({length:15},(_,i)=>i+8);
+const MIN_OPTS = [0,5,10,15,20,25,30,35,40,45,50,55];
+const PAL = [
+  {bg:"#1a2744",bdr:"#4A90D9",txt:"#9DC4F0"},
+  {bg:"#2d1a33",bdr:"#C06ADB",txt:"#DBA8F0"},
+  {bg:"#1a2e24",bdr:"#4AD97B",txt:"#8EE0AC"},
+  {bg:"#2e2a1a",bdr:"#D9B44A",txt:"#E8D48B"},
+  {bg:"#2e1a1e",bdr:"#D9546A",txt:"#F0A0AE"},
+  {bg:"#1a2e2e",bdr:"#4AD9D9",txt:"#8EE0E0"},
+  {bg:"#2a1a2e",bdr:"#9B59B6",txt:"#CDA4E0"},
+  {bg:"#2e261a",bdr:"#E67E22",txt:"#F0C48B"},
+];
+
+const $ = s => document.querySelector(s);
+const fmt = (h,m) => `${String(h).padStart(2,"0")}:${String(m).padStart(2,"0")}`;
+
+/* ── 데이터 ── */
+let classes = [];
+let currentView = "timetable";
+let editId = null;
+let formData = {name:"",days:["월"],startH:9,startM:0,endH:10,endM:0,room:""};
+let notifPerm = "default";
+let alarmTimers = [];
+let toastTimer = null;
+
+// OCR 상태
+let ocrState = "idle"; // idle|loading|done|error
+let ocrProg = 0;
+let ocrElapsed = 0;
+let ocrResults = [];
+let ocrPreview = null;
+let ocrRaw = "";
+let ocrCancelled = false;
+let ocrIntervalId = null;
+let ocrTimeoutId = null;
+
+function loadClasses(){try{classes=JSON.parse(localStorage.getItem("ca_v4"))||[]}catch{classes=[]}}
+function saveClasses(){localStorage.setItem("ca_v4",JSON.stringify(classes))}
+
+/* ── 토스트 ── */
+function flash(msg){
+  clearTimeout(toastTimer);
+  let t = document.getElementById("toast");
+  if(!t){t=document.createElement("div");t.id="toast";t.className="toast";document.body.appendChild(t)}
+  t.textContent=msg;t.style.display="block";
+  toastTimer=setTimeout(()=>{t.style.display="none"},2200);
+}
+
+/* ── 알림 ── */
+function scheduleAlarms(){
+  alarmTimers.forEach(clearTimeout);alarmTimers=[];
+  const dayMap={"월":1,"화":2,"수":3,"목":4,"금":5};
+  classes.forEach(cls=>{
+    if(!cls.alarmOn)return;
+    const tgt=dayMap[cls.day];if(tgt===undefined)return;
+    const now=new Date(),a=new Date();
+    a.setHours(cls.startH,cls.startM,0,0);
+    let diff=tgt-now.getDay();if(diff<0)diff+=7;
+    if(diff===0&&a<=now)diff=7;
+    a.setDate(now.getDate()+diff);a.setMinutes(a.getMinutes()-30);
+    const delay=a.getTime()-now.getTime();
+    if(delay>0&&delay<604800000){
+      alarmTimers.push(setTimeout(()=>{
+        if(Notification.permission==="granted")
+          new Notification(`📚 ${cls.name} 30분 전!`,{body:`${cls.day} ${fmt(cls.startH,cls.startM)}${cls.room?" · "+cls.room:""}`,tag:cls.id});
+      },delay));
+    }
+  });
+}
+
+/* ── 렌더 ── */
+function render(){
+  const app=$("#app");
+  const now=new Date();
+  const todayK=["일","월","화","수","목","금","토"][now.getDay()];
+  const todayC=classes.filter(c=>c.day===todayK).sort((a,b)=>a.startH*60+a.startM-b.startH*60-b.startM);
+
+  let html=`
+  <!-- 헤더 -->
+  <header style="padding:1.2rem 1.4rem .6rem">
+    <div style="display:flex;justify-content:space-between;align-items:center">
+      <div>
+        <h1 style="font-size:1.6rem;font-weight:900;letter-spacing:-.03em;color:#f0f0ff">
+          <span style="color:#64A0FF">수업</span>알리미
+        </h1>
+        <p style="font-size:.7rem;color:rgba(255,255,255,.25);margin-top:.1rem">${todayK}요일 · 오늘 ${todayC.length}개 수업</p>
+      </div>
+      <button onclick="reqNotif()" style="
+        background:${notifPerm==="granted"?"rgba(80,200,120,.1)":"rgba(255,180,60,.1)"};
+        border:1px solid ${notifPerm==="granted"?"rgba(80,200,120,.25)":"rgba(255,180,60,.25)"};
+        color:${notifPerm==="granted"?"#50C878":"#FFB43C"};
+        padding:.35rem .75rem;border-radius:.6rem;font-size:.68rem;cursor:pointer;font-weight:700;
+      ">${notifPerm==="granted"?"🔔 ON":"🔕 알림 허용"}</button>
+    </div>`;
+
+  // 오늘 미니바
+  if(todayC.length>0&&currentView==="timetable"){
+    html+=`<div style="margin-top:.8rem;display:flex;gap:.5rem;overflow-x:auto;padding-bottom:.3rem">`;
+    todayC.forEach(cls=>{
+      const p=PAL[cls.color%PAL.length];
+      const nM=now.getHours()*60+now.getMinutes(),sM=cls.startH*60+cls.startM,eM=cls.endH*60+cls.endM;
+      const isNow=nM>=sM&&nM<=eM,past=nM>eM;
+      html+=`<div style="flex-shrink:0;padding:.5rem .75rem;background:${isNow?p.bdr+"22":"rgba(255,255,255,.02)"};
+        border:1px solid ${isNow?p.bdr+"44":"rgba(255,255,255,.05)"};border-radius:.7rem;opacity:${past?.4:1};min-width:7rem">
+        <div style="font-size:.72rem;font-weight:700;color:${isNow?p.txt:"rgba(255,255,255,.7)"}">${isNow?"● ":""}${cls.name}</div>
+        <div style="font-size:.6rem;color:rgba(255,255,255,.3);margin-top:.1rem">${fmt(cls.startH,cls.startM)}-${fmt(cls.endH,cls.endM)}${cls.room?" · "+cls.room:""}</div>
+      </div>`;
+    });
+    html+=`</div>`;
+  }
+  html+=`</header>`;
+
+  // 메인
+  html+=`<main style="padding:.4rem 1rem 6.5rem">`;
+
+  if(currentView==="timetable") html+=renderTimetable(todayK);
+  else if(currentView==="add") html+=renderAddForm();
+  else if(currentView==="scan") html+=renderScan();
+  else if(currentView==="alarms") html+=renderAlarms();
+
+  html+=`</main>`;
+
+  // 네비게이션
+  html+=`<nav style="position:fixed;bottom:0;left:0;right:0;background:rgba(8,8,16,.92);backdrop-filter:blur(20px);
+    border-top:1px solid rgba(255,255,255,.04);display:flex;justify-content:space-around;align-items:center;
+    padding:.45rem 0 max(env(safe-area-inset-bottom),.45rem);z-index:100">`;
+  [{id:"timetable",icon:"📋",label:"시간표"},{id:"add",icon:"✏️",label:"수동추가"},
+   {id:"scan",icon:"📷",label:"캡처인식"},{id:"alarms",icon:"🔔",label:"알림"}].forEach(tab=>{
+    html+=`<button onclick="switchView('${tab.id}')" style="background:none;border:none;display:flex;flex-direction:column;
+      align-items:center;gap:.15rem;cursor:pointer;padding:.35rem .8rem;opacity:${currentView===tab.id?1:.35};transition:opacity .2s">
+      <span style="font-size:1.15rem">${tab.icon}</span>
+      <span style="font-size:.6rem;color:#e0e0ec;font-weight:700">${tab.label}</span>
+    </button>`;
+  });
+  html+=`</nav>`;
+
+  app.innerHTML=html;
+}
+
+/* ── 시간표 뷰 ── */
+function renderTimetable(todayK){
+  if(classes.length===0) return `<div class="fade-in" style="text-align:center;padding:5rem 2rem;color:rgba(255,255,255,.2)">
+    <div style="font-size:3.5rem;margin-bottom:1rem;filter:grayscale(.5)">📚</div>
+    <p style="font-size:1rem;font-weight:700;margin-bottom:.4rem;color:rgba(255,255,255,.35)">등록된 수업이 없어요</p>
+    <p style="font-size:.78rem">아래 버튼으로 수업을 추가해보세요</p></div>`;
+
+  let h=`<div class="fade-in" style="background:rgba(255,255,255,.015);border-radius:1rem;border:1px solid rgba(255,255,255,.04);overflow:hidden">`;
+  // 요일 헤더
+  h+=`<div style="display:grid;grid-template-columns:2.2rem repeat(5,1fr);border-bottom:1px solid rgba(255,255,255,.04)"><div></div>`;
+  DAYS.forEach(d=>{h+=`<div style="text-align:center;padding:.55rem 0;font-size:.72rem;font-weight:800;color:${d===todayK?"#64A0FF":"rgba(255,255,255,.3)"}">${d}</div>`});
+  h+=`</div>`;
+  // 그리드
+  h+=`<div style="display:grid;grid-template-columns:2.2rem 1fr;position:relative"><div>`;
+  HOURS.forEach(hr=>{h+=`<div style="height:4.5rem;display:flex;align-items:flex-start;justify-content:center;padding-top:.1rem;font-size:.55rem;color:rgba(255,255,255,.15);font-weight:600">${hr}</div>`});
+  h+=`</div><div style="position:relative">`;
+  HOURS.forEach(()=>{h+=`<div style="height:4.5rem;border-bottom:1px solid rgba(255,255,255,.02)"></div>`});
+  DAYS.forEach((_,i)=>{if(i>0)h+=`<div style="position:absolute;top:0;bottom:0;left:${i*20}%;border-left:1px solid rgba(255,255,255,.02)"></div>`});
+
+  // 수업 블록
+  classes.forEach(cls=>{
+    const p=PAL[cls.color%PAL.length];
+    const di=DAYS.indexOf(cls.day);if(di<0)return;
+    const sOff=(cls.startH-8)*60+cls.startM;
+    const dur=(cls.endH-8)*60+cls.endM-sOff;
+    const top=(sOff/60)*4.5, height=Math.max((dur/60)*4.5,1.8);
+    h+=`<div onclick="startEdit('${cls.id}')" style="position:absolute;top:${top}rem;height:${height}rem;left:${di*20}%;width:19.4%;
+      background:linear-gradient(135deg,${p.bg},${p.bg}ee);border-left:2.5px solid ${p.bdr};border-radius:.35rem;
+      padding:.2rem .3rem;cursor:pointer;overflow:hidden;box-shadow:0 2px 8px ${p.bdr}15">
+      <div style="font-size:.58rem;font-weight:800;color:${p.txt};white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.3">${cls.name}</div>
+      <div style="font-size:.48rem;color:${p.txt};opacity:.6;margin-top:.05rem">${fmt(cls.startH,cls.startM)}</div>
+      ${cls.room?`<div style="font-size:.45rem;color:${p.txt};opacity:.45">${cls.room}</div>`:""}</div>`;
+  });
+  h+=`</div></div></div>`;
+  return h;
+}
+
+/* ── 수동 추가 폼 ── */
+function renderAddForm(){
+  let h=`<div class="fade-in" style="max-width:26rem;margin:0 auto">
+    <h2 style="font-size:1.15rem;font-weight:800;margin-bottom:1.4rem;color:#f0f0ff">${editId?"수업 수정":"새 수업 추가"}</h2>`;
+
+  h+=`<div style="margin-bottom:1.1rem"><label class="lbl">과목명</label>
+    <input class="inp" id="f_name" value="${formData.name}" placeholder="예: 데이터구조론" oninput="formData.name=this.value"></div>`;
+
+  h+=`<div style="margin-bottom:1.1rem"><label class="lbl">강의실 (선택)</label>
+    <input class="inp" id="f_room" value="${formData.room}" placeholder="예: 팔111" oninput="formData.room=this.value"></div>`;
+
+  // 복수 요일
+  h+=`<div style="margin-bottom:1.1rem"><label class="lbl">요일 (복수 선택 가능)</label><div style="display:flex;gap:.4rem">`;
+  DAYS.forEach(d=>{
+    const sel=formData.days.includes(d);
+    h+=`<button onclick="toggleDay('${d}')" style="flex:1;padding:.6rem;
+      background:${sel?"rgba(100,160,255,.12)":"rgba(255,255,255,.03)"};
+      border:1px solid ${sel?"rgba(100,160,255,.3)":"rgba(255,255,255,.06)"};
+      border-radius:.6rem;color:${sel?"#64A0FF":"rgba(255,255,255,.4)"};
+      font-size:.88rem;font-weight:700;cursor:pointer;
+      ${sel?"box-shadow:0 0 12px rgba(100,160,255,.15)":""}
+    ">${d}</button>`;
+  });
+  h+=`</div>`;
+  if(formData.days.length>0) h+=`<p style="font-size:.68rem;color:rgba(100,160,255,.5);margin-top:.35rem">선택: ${formData.days.join(", ")} (${formData.days.length}일)</p>`;
+  h+=`</div>`;
+
+  // 시간
+  h+=`<div style="display:grid;grid-template-columns:1fr 1fr;gap:.8rem;margin-bottom:1.3rem">`;
+  [{l:"시작 시간",hK:"startH",mK:"startM"},{l:"종료 시간",hK:"endH",mK:"endM"}].forEach(({l,hK,mK})=>{
+    h+=`<div><label class="lbl">${l}</label><div style="display:flex;gap:.3rem">
+      <select class="inp" style="padding:.6rem .4rem;font-size:.85rem" onchange="formData.${hK}=+this.value;render()">`;
+    HOURS.forEach(hr=>{h+=`<option value="${hr}"${formData[hK]===hr?" selected":""}>${hr}시</option>`});
+    h+=`</select><select class="inp" style="padding:.6rem .4rem;font-size:.85rem" onchange="formData.${mK}=+this.value;render()">`;
+    MIN_OPTS.forEach(m=>{h+=`<option value="${m}"${formData[mK]===m?" selected":""}>${String(m).padStart(2,"0")}분</option>`});
+    h+=`</select></div></div>`;
+  });
+  h+=`</div>`;
+
+  // 버튼
+  h+=`<div style="display:flex;gap:.6rem">
+    <button class="btn-ghost" style="flex:1" onclick="resetForm();switchView('timetable')">취소</button>
+    <button class="btn-primary" style="flex:2" onclick="addClass()">${editId?"수정 완료":"추가"}</button></div>`;
+
+  if(editId) h+=`<button class="btn-danger" onclick="deleteGroup('${editId}');resetForm();switchView('timetable')">삭제</button>`;
+
+  h+=`</div>`;
+  return h;
+}
+
+/* ── 캡처 인식 뷰 ── */
+function renderScan(){
+  let h=`<div class="fade-in" style="max-width:26rem;margin:0 auto">
+    <h2 style="font-size:1.15rem;font-weight:800;margin-bottom:.3rem;color:#f0f0ff">캡처 인식</h2>
+    <p style="font-size:.75rem;color:rgba(255,255,255,.3);margin-bottom:1.2rem;line-height:1.5">
+      에브리타임 강의 상세 화면을 캡처해주세요.<br>
+      <span style="color:rgba(100,160,255,.6)">Mon 13:30-14:45</span> 형식의 시간+요일을 자동 추출합니다.
+    </p>`;
+
+  if(ocrState==="idle"){
+    h+=`<div onclick="document.getElementById('ocrFile').click()" style="border:2px dashed rgba(100,160,255,.2);border-radius:1rem;
+      padding:3rem 2rem;text-align:center;cursor:pointer;background:rgba(100,160,255,.02)">
+      <div style="font-size:2.5rem;margin-bottom:.8rem">📷</div>
+      <p style="font-size:.88rem;font-weight:700;color:rgba(255,255,255,.6)">탭하여 캡처 이미지 선택</p>
+      <p style="font-size:.7rem;color:rgba(255,255,255,.25);margin-top:.3rem">JPG, PNG 지원</p>
+    </div>
+    <input type="file" id="ocrFile" accept="image/*" onchange="handleOcrFile(event)" style="display:none">`;
+  }
+
+  if(ocrState==="loading"){
+    h+=`<div style="text-align:center;padding:2rem">`;
+    if(ocrPreview) h+=`<img src="${ocrPreview}" style="max-width:100%;max-height:10rem;border-radius:.8rem;margin-bottom:1.2rem;opacity:.5">`;
+    h+=`<div style="width:100%;height:4px;background:rgba(255,255,255,.06);border-radius:2px;overflow:hidden;margin-bottom:.8rem">
+      <div style="width:${ocrProg}%;height:100%;background:linear-gradient(90deg,#3B7DD8,#64A0FF);border-radius:2px;transition:width .3s"></div></div>
+    <p style="font-size:.8rem;color:rgba(255,255,255,.4);animation:pulse 1.5s infinite">텍스트 인식 중... ${ocrProg}%</p>
+    <p style="font-size:.65rem;color:rgba(255,255,255,.2);margin-top:.3rem">영문 + 한글 이중 인식 · 경과 ${ocrElapsed}초</p>`;
+    if(ocrElapsed>=10) h+=`<p style="font-size:.6rem;color:rgba(255,180,60,.5);margin-top:.25rem">${ocrElapsed>=25?"⚠️ 30초 후 자동 종료됩니다...":"이미지가 복잡하면 시간이 걸릴 수 있어요"}</p>`;
+    h+=`<button onclick="cancelOcr()" style="margin-top:1.2rem;padding:.65rem 2rem;background:rgba(220,60,60,.1);
+      border:1px solid rgba(220,60,60,.2);border-radius:.7rem;color:#DC3C3C;font-size:.82rem;font-weight:700;cursor:pointer">✕ 인식 취소</button>
+    </div>`;
+  }
+
+  if(ocrState==="error"){
+    h+=`<div style="text-align:center;padding:1.5rem">`;
+    if(ocrPreview) h+=`<img src="${ocrPreview}" style="max-width:100%;max-height:8rem;border-radius:.8rem;margin-bottom:1rem;opacity:.4">`;
+    h+=`<div style="background:rgba(220,60,60,.08);border:1px solid rgba(220,60,60,.15);border-radius:.8rem;padding:1rem;margin-bottom:1rem">
+      <p style="font-size:.85rem;font-weight:700;color:#DC3C3C;margin-bottom:.4rem">시간 패턴을 찾지 못했어요</p>
+      <p style="font-size:.72rem;color:rgba(255,255,255,.35);line-height:1.5;margin-bottom:.5rem">강의 상세 화면(Mon 13:30-14:45 등)을 캡처해주세요.</p>
+      ${ocrRaw?`<details style="text-align:left"><summary style="font-size:.68rem;color:rgba(255,255,255,.3);cursor:pointer">인식된 텍스트 보기</summary>
+        <pre style="font-size:.6rem;color:rgba(255,255,255,.25);margin-top:.3rem;white-space:pre-wrap;word-break:break-all;max-height:8rem;overflow:auto">${escHtml(ocrRaw)}</pre></details>`:""}
+    </div>
+    <div style="display:flex;gap:.5rem">
+      <button class="btn-ghost" style="flex:1;padding:.7rem;font-size:.82rem" onclick="resetOcr()">다시 시도</button>
+      <button style="flex:1;padding:.7rem;background:rgba(100,160,255,.1);border:1px solid rgba(100,160,255,.2);border-radius:.7rem;color:#64A0FF;font-size:.82rem;font-weight:600;cursor:pointer" onclick="resetForm();switchView('add')">직접 입력</button>
+    </div></div>`;
+  }
+
+  if(ocrState==="done"){
+    h+=`<div>`;
+    if(ocrPreview) h+=`<img src="${ocrPreview}" style="max-width:100%;max-height:7rem;border-radius:.8rem;margin-bottom:1rem;opacity:.4">`;
+    h+=`<div style="background:rgba(80,200,120,.06);border:1px solid rgba(80,200,120,.15);border-radius:.7rem;padding:.7rem .9rem;margin-bottom:1rem">
+      <p style="font-size:.78rem;color:#50C878;font-weight:700">✓ ${ocrResults.length}개 시간 패턴 발견</p></div>
+    <p class="lbl" style="margin-bottom:.6rem">과목명을 입력해주세요</p>
+    <div style="display:flex;flex-direction:column;gap:.7rem;margin-bottom:1.2rem">`;
+
+    ocrResults.forEach((r,i)=>{
+      h+=`<div style="background:${r.selected?"rgba(255,255,255,.03)":"rgba(255,255,255,.01)"};
+        border:1px solid ${r.selected?"rgba(100,160,255,.15)":"rgba(255,255,255,.04)"};
+        border-radius:.8rem;padding:.8rem;opacity:${r.selected?1:.5}">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:.6rem">
+          <div>${r.day?`<span style="font-size:.7rem;font-weight:800;color:#64A0FF;background:rgba(100,160,255,.1);padding:.15rem .45rem;border-radius:.3rem;margin-right:.5rem">${r.day}</span>`:""}<span style="font-size:.9rem;font-weight:800;color:#e0e0ec">${fmt(r.startH,r.startM)} - ${fmt(r.endH,r.endM)}</span></div>
+          <button onclick="toggleOcrSel(${i})" style="background:${r.selected?"rgba(100,160,255,.15)":"rgba(255,255,255,.05)"};border:none;border-radius:.4rem;padding:.3rem .6rem;color:${r.selected?"#64A0FF":"rgba(255,255,255,.3)"};font-size:.68rem;font-weight:700;cursor:pointer">${r.selected?"✓ 선택":"선택"}</button>
+        </div>`;
+      if(r.selected){
+        h+=`<div style="display:grid;grid-template-columns:1fr auto 1fr;gap:.4rem">
+          <input class="inp" style="font-size:.82rem;padding:.5rem .7rem" value="${r.name}" placeholder="과목명" oninput="ocrResults[${i}].name=this.value">
+          <div style="display:flex;align-items:center;font-size:.78rem;color:rgba(255,255,255,.3);font-weight:600">${r.day?r.day+"요일":`<select class="inp" style="font-size:.82rem;padding:.5rem" onchange="ocrResults[${i}].day=this.value"><option value="">요일</option>${DAYS.map(d=>`<option value="${d}">${d}</option>`).join("")}</select>`}</div>
+          <input class="inp" style="font-size:.82rem;padding:.5rem .7rem" value="${r.room}" placeholder="강의실" oninput="ocrResults[${i}].room=this.value">
+        </div>`;
+      }
+      h+=`</div>`;
+    });
+
+    h+=`</div><div style="display:flex;gap:.5rem">
+      <button class="btn-ghost" style="flex:1;padding:.75rem;font-size:.85rem" onclick="resetOcr()">취소</button>
+      <button class="btn-primary" style="flex:2;padding:.75rem;font-size:.85rem" onclick="addOcrResults()">시간표에 추가</button></div></div>`;
+  }
+
+  h+=`</div>`;
+  return h;
+}
+
+/* ── 알림 관리 뷰 ── */
+function renderAlarms(){
+  let h=`<div class="fade-in">
+    <h2 style="font-size:1.15rem;font-weight:800;margin-bottom:.3rem;color:#f0f0ff">알림 관리</h2>
+    <p style="font-size:.72rem;color:rgba(255,255,255,.25);margin-bottom:1.1rem">수업 30분 전 알림</p>`;
+
+  if(notifPerm!=="granted"){
+    h+=`<div style="background:rgba(255,180,60,.06);border:1px solid rgba(255,180,60,.15);border-radius:.8rem;padding:.9rem;margin-bottom:.8rem;display:flex;align-items:center;gap:.6rem">
+      <span style="font-size:1.3rem">⚠️</span><div><p style="font-size:.78rem;font-weight:700;color:#FFB43C">알림 권한 필요</p>
+      <p style="font-size:.65rem;color:rgba(255,255,255,.3)">상단 "알림 허용" 버튼을 눌러주세요</p></div></div>`;
+  }
+
+  if(classes.length===0){
+    h+=`<div style="text-align:center;padding:3rem;color:rgba(255,255,255,.2);font-size:.85rem">등록된 수업 없음</div>`;
+  } else {
+    h+=`<div style="display:flex;flex-direction:column;gap:.5rem">`;
+    classes.forEach(cls=>{
+      const p=PAL[cls.color%PAL.length];
+      h+=`<div style="background:rgba(255,255,255,.02);border:1px solid rgba(255,255,255,.04);border-radius:.8rem;padding:.85rem;display:flex;align-items:center;gap:.65rem">
+        <div style="width:3px;height:2.2rem;border-radius:2px;background:${p.bdr};flex-shrink:0"></div>
+        <div style="flex:1;min-width:0">
+          <div style="font-size:.85rem;font-weight:700;color:rgba(255,255,255,.85)">${cls.name}</div>
+          <div style="font-size:.68rem;color:rgba(255,255,255,.3);margin-top:.1rem">${cls.day} ${fmt(cls.startH,cls.startM)}-${fmt(cls.endH,cls.endM)}${cls.room?" · "+cls.room:""}</div>
+        </div>
+        <button onclick="toggleAlarm('${cls.id}')" style="background:${cls.alarmOn?"rgba(80,200,120,.1)":"rgba(255,255,255,.03)"};
+          border:1px solid ${cls.alarmOn?"rgba(80,200,120,.2)":"rgba(255,255,255,.06)"};border-radius:.5rem;padding:.35rem .6rem;
+          color:${cls.alarmOn?"#50C878":"rgba(255,255,255,.25)"};font-size:.68rem;font-weight:700;cursor:pointer;flex-shrink:0">
+          ${cls.alarmOn?"🔔 ON":"🔕 OFF"}</button></div>`;
+    });
+    h+=`</div>`;
+  }
+  h+=`</div>`;
+  return h;
+}
+
+/* ── 액션 함수들 ── */
+function switchView(v){
+  currentView=v;
+  if(v==="add")resetForm();
+  if(v==="scan")resetOcr();
+  render();
+}
+
+function resetForm(){
+  formData={name:"",days:["월"],startH:9,startM:0,endH:10,endM:0,room:""};
+  editId=null;
+}
+
+function toggleDay(d){
+  const i=formData.days.indexOf(d);
+  if(i>=0)formData.days.splice(i,1);
+  else formData.days.push(d);
+  formData.days.sort((a,b)=>DAYS.indexOf(a)-DAYS.indexOf(b));
+  render();
+}
+
+function addClass(){
+  if(!formData.name.trim()){flash("과목명을 입력해주세요");return}
+  if(formData.days.length===0){flash("요일을 선택해주세요");return}
+  if(formData.startH*60+formData.startM>=formData.endH*60+formData.endM){flash("종료가 시작보다 뒤여야 해요");return}
+
+  if(editId){
+    classes=classes.filter(c=>c.id!==editId&&c.groupId!==editId);
+    const gid=editId;
+    formData.days.forEach((day,i)=>{
+      classes.push({id:i===0?gid:`${gid}_${day}`,groupId:gid,name:formData.name.trim(),day,
+        startH:formData.startH,startM:formData.startM,endH:formData.endH,endM:formData.endM,
+        room:formData.room.trim(),color:classes.length%PAL.length,alarmOn:true});
+    });
+    flash("수정 완료!");
+  } else {
+    const gid=Date.now().toString();
+    const col=classes.length%PAL.length;
+    formData.days.forEach((day,i)=>{
+      classes.push({id:i===0?gid:`${gid}_${day}`,groupId:gid,name:formData.name.trim(),day,
+        startH:formData.startH,startM:formData.startM,endH:formData.endH,endM:formData.endM,
+        room:formData.room.trim(),color:col,alarmOn:true});
+    });
+    flash(`${formData.days.length}개 수업 추가!`);
+  }
+  saveClasses();scheduleAlarms();resetForm();currentView="timetable";render();
+}
+
+function startEdit(id){
+  const cls=classes.find(c=>c.id===id);if(!cls)return;
+  const gid=cls.groupId||cls.id;
+  const group=classes.filter(c=>c.groupId===gid||c.id===gid);
+  const days=[...new Set(group.map(c=>c.day))].sort((a,b)=>DAYS.indexOf(a)-DAYS.indexOf(b));
+  formData={name:cls.name,days,startH:cls.startH,startM:cls.startM,endH:cls.endH,endM:cls.endM,room:cls.room||""};
+  editId=gid;currentView="add";render();
+}
+
+function deleteGroup(gid){
+  classes=classes.filter(c=>c.id!==gid&&c.groupId!==gid);
+  saveClasses();scheduleAlarms();flash("삭제 완료");
+}
+
+function toggleAlarm(id){
+  const c=classes.find(x=>x.id===id);if(c)c.alarmOn=!c.alarmOn;
+  saveClasses();scheduleAlarms();render();
+}
+
+async function reqNotif(){
+  if(!("Notification" in window)){flash("알림 미지원 브라우저");return}
+  const p=await Notification.requestPermission();
+  notifPerm=p;flash(p==="granted"?"알림 활성화!":"알림 거부됨");render();
+}
+
+function escHtml(s){return s.replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;")}
+
+/* ── OCR 함수들 ── */
+function resetOcr(){ocrState="idle";ocrProg=0;ocrElapsed=0;ocrResults=[];ocrPreview=null;ocrRaw="";ocrCancelled=false;render()}
+
+function cancelOcr(){
+  ocrCancelled=true;
+  clearInterval(ocrIntervalId);clearTimeout(ocrTimeoutId);
+  ocrState="error";ocrRaw="(사용자가 인식을 취소했습니다)";
+  flash("인식이 취소되었습니다");render();
+}
+
+function toggleOcrSel(i){ocrResults[i].selected=!ocrResults[i].selected;render()}
+
+function addOcrResults(){
+  const sel=ocrResults.filter(r=>r.selected&&r.name.trim());
+  if(sel.length===0){flash("과목명을 입력하고 선택해주세요");return}
+  sel.forEach((r,i)=>{
+    classes.push({id:`${Date.now()}_${i}`,groupId:`${Date.now()}_g${i}`,
+      name:r.name.trim(),day:r.day||"월",startH:r.startH,startM:r.startM,endH:r.endH,endM:r.endM,
+      room:(r.room||"").trim(),color:classes.length%PAL.length,alarmOn:true});
+  });
+  saveClasses();scheduleAlarms();
+  flash(`${sel.length}개 수업 추가!`);
+  resetOcr();currentView="timetable";render();
+}
+
+function parseEveryTime(text){
+  const results=[];const norm=text.replace(/\n/g," ").replace(/\s+/g," ");
+  const enPat=/\b(Mon|Tue|Wed|Thu|Fri)\s*(\d{1,2}):(\d{2})\s*[-~]\s*(\d{1,2}):(\d{2})/gi;
+  let m;
+  while((m=enPat.exec(norm))!==null){
+    const dk=m[1].charAt(0).toUpperCase()+m[1].slice(1,3).toLowerCase();
+    const day=DAYS_EN[dk];if(day)results.push({day,startH:+m[2],startM:+m[3],endH:+m[4],endM:+m[5]});
+  }
+  const krPat=/([월화수목금])\s*(\d{1,2}):(\d{2})\s*[-~]\s*(\d{1,2}):(\d{2})/g;
+  while((m=krPat.exec(norm))!==null) results.push({day:m[1],startH:+m[2],startM:+m[3],endH:+m[4],endM:+m[5]});
+  if(results.length===0){
+    const tp=/(\d{1,2}):(\d{2})\s*[-~]\s*(\d{1,2}):(\d{2})/g;
+    while((m=tp.exec(norm))!==null){
+      const sH=+m[1],sM=+m[2],eH=+m[3],eM=+m[4];
+      if(sH<=23&&eH<=23&&sM<60&&eM<60)results.push({day:"",startH:sH,startM:sM,endH:eH,endM:eM});
+    }
+  }
+  return results;
+}
+
+function preprocessImage(file){
+  return new Promise(resolve=>{
+    const img=new Image();
+    img.onload=()=>{
+      const canvas=document.createElement("canvas");
+      const scale=Math.max(2,1500/Math.max(img.width,img.height));
+      canvas.width=img.width*scale;canvas.height=img.height*scale;
+      const ctx=canvas.getContext("2d");
+      ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);
+      ctx.drawImage(img,0,0,canvas.width,canvas.height);
+      const id=ctx.getImageData(0,0,canvas.width,canvas.height),d=id.data;
+      for(let i=0;i<d.length;i+=4){const g=.299*d[i]+.587*d[i+1]+.114*d[i+2];const v=g<140?0:255;d[i]=d[i+1]=d[i+2]=v}
+      ctx.putImageData(id,0,0);canvas.toBlob(resolve,"image/png");
+    };
+    img.src=URL.createObjectURL(file);
+  });
+}
+
+let tsPromise=null;
+function loadTs(){
+  if(tsPromise)return tsPromise;
+  tsPromise=new Promise((res,rej)=>{
+    if(window.Tesseract){res(window.Tesseract);return}
+    const s=document.createElement("script");
+    s.src="https://cdnjs.cloudflare.com/ajax/libs/tesseract.js/5.1.0/tesseract.min.js";
+    s.onload=()=>res(window.Tesseract);s.onerror=()=>rej(new Error("load fail"));
+    document.head.appendChild(s);
+  });
+  return tsPromise;
+}
+
+async function handleOcrFile(e){
+  const file=e.target.files?.[0];if(!file)return;e.target.value="";
+  ocrCancelled=false;ocrPreview=URL.createObjectURL(file);
+  ocrState="loading";ocrProg=0;ocrResults=[];ocrRaw="";ocrElapsed=0;render();
+
+  let lastProg=-1,lastProgTime=Date.now();
+  const startTime=Date.now();
+  ocrIntervalId=setInterval(()=>{ocrElapsed=Math.floor((Date.now()-startTime)/1000);render()},1000);
+
+  function checkStall(){
+    ocrTimeoutId=setTimeout(()=>{
+      if(!ocrCancelled){ocrCancelled=true;clearInterval(ocrIntervalId);
+        ocrState="error";ocrRaw="(30초간 진전이 없어 자동 종료)";
+        flash("시간 초과로 자동 종료");render();}
+    },30000);
+  }
+  checkStall();
+
+  try{
+    const Tesseract=await loadTs();if(ocrCancelled){clearInterval(ocrIntervalId);return}
+    const processed=await preprocessImage(file);if(ocrCancelled){clearInterval(ocrIntervalId);return}
+
+    const r1=await Tesseract.recognize(processed,"eng",{logger:i=>{
+      if(ocrCancelled)return;if(i.status==="recognizing text"){
+        const p=Math.round((i.progress||0)*50);ocrProg=p;
+        if(p!==lastProg){lastProg=p;lastProgTime=Date.now();clearTimeout(ocrTimeoutId);checkStall()}
+        render();
+      }
+    }});
+    if(ocrCancelled){clearInterval(ocrIntervalId);return}
+
+    const r2=await Tesseract.recognize(processed,"kor",{logger:i=>{
+      if(ocrCancelled)return;if(i.status==="recognizing text"){
+        const p=50+Math.round((i.progress||0)*50);ocrProg=p;
+        if(p!==lastProg){lastProg=p;clearTimeout(ocrTimeoutId);checkStall()}
+        render();
+      }
+    }});
+
+    clearInterval(ocrIntervalId);clearTimeout(ocrTimeoutId);
+    if(ocrCancelled)return;
+
+    const combined=r1.data.text+"\n"+r2.data.text;ocrRaw=combined;
+    const parsed=parseEveryTime(combined);
+    if(parsed.length>0){
+      ocrResults=parsed.map((t,i)=>({...t,id:`o${i}`,name:"",room:"",selected:true}));
+      ocrState="done";
+    }else ocrState="error";
+    render();
+  }catch(err){
+    clearInterval(ocrIntervalId);clearTimeout(ocrTimeoutId);
+    if(!ocrCancelled){console.error(err);ocrState="error";render()}
+  }
+}
+
+/* ── 초기화 ── */
+loadClasses();
+if("Notification" in window)notifPerm=Notification.permission;
+scheduleAlarms();
+render();
+</script>
+</body>
+</html>
