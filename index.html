@@ -69,7 +69,7 @@ select option{background:#1a1a2e;color:#d8d8e8}
 const DAYS = ["월","화","수","목","금"];
 const DAYS_EN = {Mon:"월",Tue:"화",Wed:"수",Thu:"목",Fri:"금"};
 const HOURS = Array.from({length:15},(_,i)=>i+8);
-const MIN_OPTS = [0,5,10,15,20,25,30,35,40,45,50,55];
+const MIN_OPTS = Array.from({length:60},(_,i)=>i);
 const PAL = [
   {bg:"#1a2744",bdr:"#4A90D9",txt:"#9DC4F0"},
   {bg:"#2d1a33",bdr:"#C06ADB",txt:"#DBA8F0"},
@@ -131,6 +131,18 @@ function scheduleAlarms(){
     const delay=a.getTime()-now.getTime();
     if(delay>0&&delay<604800000){
       alarmTimers.push(setTimeout(()=>{
+        try{
+          const ctx=new(window.AudioContext||window.webkitAudioContext)();
+          [0,0.4,0.8].forEach(d=>{
+            const o=ctx.createOscillator(),g=ctx.createGain();
+            o.connect(g);g.connect(ctx.destination);o.type="sine";
+            o.frequency.setValueAtTime(880,ctx.currentTime+d);
+            g.gain.setValueAtTime(0.3,ctx.currentTime+d);
+            g.gain.exponentialRampToValueAtTime(0.01,ctx.currentTime+d+0.3);
+            o.start(ctx.currentTime+d);o.stop(ctx.currentTime+d+0.3);
+          });
+        }catch(e){}
+        if(navigator.vibrate) navigator.vibrate([300,100,300,100,300]);
         if(Notification.permission==="granted")
           new Notification(`📚 ${cls.name} 30분 전!`,{body:`${cls.day} ${fmt(cls.startH,cls.startM)}${cls.room?" · "+cls.room:""}`,tag:cls.id});
       },delay));
@@ -382,6 +394,12 @@ function renderAlarms(){
     <h2 style="font-size:1.15rem;font-weight:800;margin-bottom:.3rem;color:#f0f0ff">알림 관리</h2>
     <p style="font-size:.72rem;color:rgba(255,255,255,.25);margin-bottom:1.1rem">수업 30분 전 알림</p>`;
 
+  // 알람 테스트 버튼
+  h+=`<button onclick="testAlarm()" style="width:100%;padding:.75rem;margin-bottom:1rem;
+    background:rgba(100,160,255,.08);border:1px solid rgba(100,160,255,.15);border-radius:.8rem;
+    color:#64A0FF;font-size:.82rem;font-weight:700;cursor:pointer;display:flex;align-items:center;justify-content:center;gap:.4rem">
+    <span>🔊</span> 알람 테스트 (소리 + 진동)</button>`;
+
   if(notifPerm!=="granted"){
     h+=`<div style="background:rgba(255,180,60,.06);border:1px solid rgba(255,180,60,.15);border-radius:.8rem;padding:.9rem;margin-bottom:.8rem;display:flex;align-items:center;gap:.6rem">
       <span style="font-size:1.3rem">⚠️</span><div><p style="font-size:.78rem;font-weight:700;color:#FFB43C">알림 권한 필요</p>
@@ -394,16 +412,27 @@ function renderAlarms(){
     h+=`<div style="display:flex;flex-direction:column;gap:.5rem">`;
     classes.forEach(cls=>{
       const p=PAL[cls.color%PAL.length];
-      h+=`<div style="background:rgba(255,255,255,.02);border:1px solid rgba(255,255,255,.04);border-radius:.8rem;padding:.85rem;display:flex;align-items:center;gap:.65rem">
-        <div style="width:3px;height:2.2rem;border-radius:2px;background:${p.bdr};flex-shrink:0"></div>
-        <div style="flex:1;min-width:0">
-          <div style="font-size:.85rem;font-weight:700;color:rgba(255,255,255,.85)">${cls.name}</div>
-          <div style="font-size:.68rem;color:rgba(255,255,255,.3);margin-top:.1rem">${cls.day} ${fmt(cls.startH,cls.startM)}-${fmt(cls.endH,cls.endM)}${cls.room?" · "+cls.room:""}</div>
+      h+=`<div style="background:rgba(255,255,255,.02);border:1px solid rgba(255,255,255,.04);border-radius:.8rem;padding:.85rem">
+        <div style="display:flex;align-items:center;gap:.65rem">
+          <div style="width:3px;height:2.2rem;border-radius:2px;background:${p.bdr};flex-shrink:0"></div>
+          <div style="flex:1;min-width:0">
+            <div style="font-size:.85rem;font-weight:700;color:rgba(255,255,255,.85)">${cls.name}</div>
+            <div style="font-size:.68rem;color:rgba(255,255,255,.3);margin-top:.1rem">${cls.day} ${fmt(cls.startH,cls.startM)}-${fmt(cls.endH,cls.endM)}${cls.room?" · "+cls.room:""}</div>
+          </div>
+          <button onclick="toggleAlarm('${cls.id}')" style="background:${cls.alarmOn?"rgba(80,200,120,.1)":"rgba(255,255,255,.03)"};
+            border:1px solid ${cls.alarmOn?"rgba(80,200,120,.2)":"rgba(255,255,255,.06)"};border-radius:.5rem;padding:.35rem .6rem;
+            color:${cls.alarmOn?"#50C878":"rgba(255,255,255,.25)"};font-size:.68rem;font-weight:700;cursor:pointer;flex-shrink:0">
+            ${cls.alarmOn?"🔔 ON":"🔕 OFF"}</button>
         </div>
-        <button onclick="toggleAlarm('${cls.id}')" style="background:${cls.alarmOn?"rgba(80,200,120,.1)":"rgba(255,255,255,.03)"};
-          border:1px solid ${cls.alarmOn?"rgba(80,200,120,.2)":"rgba(255,255,255,.06)"};border-radius:.5rem;padding:.35rem .6rem;
-          color:${cls.alarmOn?"#50C878":"rgba(255,255,255,.25)"};font-size:.68rem;font-weight:700;cursor:pointer;flex-shrink:0">
-          ${cls.alarmOn?"🔔 ON":"🔕 OFF"}</button></div>`;
+        <div style="display:flex;gap:.4rem;margin-top:.6rem;padding-left:1rem">
+          <button onclick="startEdit('${cls.id}')" style="flex:1;padding:.4rem;background:rgba(255,255,255,.04);
+            border:1px solid rgba(255,255,255,.06);border-radius:.5rem;color:rgba(255,255,255,.4);
+            font-size:.68rem;font-weight:600;cursor:pointer">✏️ 수정</button>
+          <button onclick="if(confirm('${cls.name} 수업을 삭제할까요?'))deleteOne('${cls.id}')" style="flex:1;padding:.4rem;background:rgba(220,60,60,.06);
+            border:1px solid rgba(220,60,60,.12);border-radius:.5rem;color:#DC3C3C;
+            font-size:.68rem;font-weight:600;cursor:pointer">🗑 삭제</button>
+        </div>
+      </div>`;
     });
     h+=`</div>`;
   }
@@ -476,6 +505,56 @@ function deleteGroup(gid){
 function toggleAlarm(id){
   const c=classes.find(x=>x.id===id);if(c)c.alarmOn=!c.alarmOn;
   saveClasses();scheduleAlarms();render();
+}
+
+function deleteOne(id){
+  classes=classes.filter(c=>c.id!==id);
+  saveClasses();scheduleAlarms();flash("삭제 완료");render();
+}
+
+function testAlarm(){
+  flash("🔊 알람 테스트 중...");
+
+  // 1. 진동 (지원하는 기기)
+  if(navigator.vibrate){
+    navigator.vibrate([300,100,300,100,300]);
+  }
+
+  // 2. Web Audio API로 알람 소리 생성
+  try{
+    const ctx=new(window.AudioContext||window.webkitAudioContext)();
+
+    // 비프음 3번
+    [0, 0.4, 0.8].forEach(delay=>{
+      const osc=ctx.createOscillator();
+      const gain=ctx.createGain();
+      osc.connect(gain);gain.connect(ctx.destination);
+      osc.type="sine";
+      osc.frequency.setValueAtTime(880,ctx.currentTime+delay);
+      gain.gain.setValueAtTime(0.3,ctx.currentTime+delay);
+      gain.gain.exponentialRampToValueAtTime(0.01,ctx.currentTime+delay+0.3);
+      osc.start(ctx.currentTime+delay);
+      osc.stop(ctx.currentTime+delay+0.3);
+    });
+
+    // 멜로디 (수업 알림 느낌)
+    const notes=[523.25,659.25,783.99,1046.50]; // C5,E5,G5,C6
+    notes.forEach((freq,i)=>{
+      const osc=ctx.createOscillator();
+      const gain=ctx.createGain();
+      osc.connect(gain);gain.connect(ctx.destination);
+      osc.type="triangle";
+      const t=ctx.currentTime+1.4+i*0.2;
+      osc.frequency.setValueAtTime(freq,t);
+      gain.gain.setValueAtTime(0.25,t);
+      gain.gain.exponentialRampToValueAtTime(0.01,t+0.18);
+      osc.start(t);osc.stop(t+0.2);
+    });
+
+    setTimeout(()=>{flash("✅ 알람 소리가 들렸나요? 들렸다면 정상 작동!");},2500);
+  }catch(e){
+    flash("⚠️ 이 브라우저에서 소리를 재생할 수 없어요");
+  }
 }
 
 async function reqNotif(){
